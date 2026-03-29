@@ -1,0 +1,10 @@
+sshcst
+*.s
+*.o
+*.tmp
+.caustic/
+caustic
+caustic-as
+caustic-ld
+caustic-mk
+std

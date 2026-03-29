@@ -1,0 +1,85 @@
+// sshcst/probe.cst — Probe remoto via ssh (fork+pipe+capture)
+use "std/linux.cst" as linux;
+use "std/io.cst" as io;
+use "std/mem.cst" as mem;
+use "std/string.cst" as str;
+
+// Executa probe remoto e retorna stdout capturado
+fn probe_host(alias as *u8) as str.String {
+    let is *u8 as remote_cmd = "printf '[LS]\\n'; ls -1 ~ 2>/dev/null | head -n 40; printf '\\n[SERVICES]\\n'; if command -v systemctl >/dev/null 2>&1; then systemctl list-units --type=service --state=running --no-pager --no-legend 2>/dev/null | head -n 25; else echo 'systemctl indisponivel'; fi";
+    // Cria pipe
+    let is [2]i32 as pipefd;
+    if (linux.pipe(&pipefd) < 0) {
+        io.printf("Erro: pipe falhou\n");
+        let is str.String as empty;
+        empty.ptr = cast(*u8, 0);
+        empty.len = 0;
+        empty.cap = 0;
+        return empty;
+    }
+
+    let is i64 as pid = linux.fork();
+
+    if (pid < 0) {
+        io.printf("Erro: fork falhou\n");
+        linux.close(cast(i64, pipefd[0]));
+        linux.close(cast(i64, pipefd[1]));
+        let is str.String as empty;
+        empty.ptr = cast(*u8, 0);
+        empty.len = 0;
+        empty.cap = 0;
+        return empty;
+    }
+
+    if (pid == 0) {
+        // Filho: redireciona stdout pro pipe e exec ssh
+        linux.close(cast(i64, pipefd[0])); // fecha read end
+        linux.dup2(cast(i64, pipefd[1]), 1); // stdout -> pipe write
+        linux.close(cast(i64, pipefd[1]));
+
+        let is [4]i64 as argv;
+        argv[0] = cast(i64, "ssh");
+        argv[1] = cast(i64, alias);
+        argv[2] = cast(i64, remote_cmd);
+        argv[3] = 0;
+
+        linux.execve("/usr/bin/ssh", cast(*u8, &argv), cast(*u8, 0));
+        linux.exit(1);
+    }
+
+    // Pai: lê stdout do filho
+    linux.close(cast(i64, pipefd[1])); // fecha write end
+
+    let is i64 as buf_cap with mut = 4096;
+    let is i64 as buf_len with mut = 0;
+    let is *u8 as buf with mut = mem.galloc(buf_cap);
+
+    while (1 == 1) {
+        if (buf_len + 1024 > buf_cap) {
+            let is i64 as new_cap = buf_cap * 2;
+            let is *u8 as new_buf = mem.galloc(new_cap);
+            mem.memcpy(new_buf, buf, buf_len);
+            mem.gfree(buf);
+            buf = new_buf;
+            buf_cap = new_cap;
+        }
+        let is i64 as n = linux.read(cast(i64, pipefd[0]), buf + buf_len, 1024);
+        if (n <= 0) { break; }
+        buf_len = buf_len + n;
+    }
+
+    linux.close(cast(i64, pipefd[0]));
+
+    // Espera filho
+    let is i32 as status with mut = 0;
+    linux.wait4(pid, &status, 0, cast(*u8, 0));
+
+    // Null-terminate
+    buf[buf_len] = 0;
+
+    let is str.String as result;
+    result.ptr = buf;
+    result.len = cast(i32, buf_len);
+    result.cap = cast(i32, buf_cap);
+    return result;
+}

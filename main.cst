@@ -1,0 +1,550 @@
+// sshcst — SSH Host Manager em Caustic
+use "std/io.cst" as io;
+use "std/mem.cst" as mem;
+use "std/string.cst" as str;
+use "std/env.cst" as env;
+use "std/linux.cst" as linux;
+use "config_parser.cst" as cfg;
+use "usage_store.cst" as usage;
+use "connect.cst" as conn;
+use "probe.cst" as probe;
+use "cache_store.cst" as cache;
+use "term.cst" as term;
+
+let is i32 as MAX_HOSTS with imut = 64;
+
+fn streq(a as *u8, b as *u8) as i32 {
+    let is i64 as i with mut = 0;
+    while (a[i] != 0) {
+        if (a[i] != b[i]) { return 0; }
+        i = i + 1;
+    }
+    if (b[i] != 0) { return 0; }
+    return 1;
+}
+
+fn build_config_path(home as *u8) as str.String {
+    let is str.String as h = str.String(home);
+    let is str.String as suffix = str.String("/.ssh/config");
+    let is str.String as path = str.concat(h, suffix);
+    str.string_free(h);
+    str.string_free(suffix);
+    return path;
+}
+
+// Carrega hosts do ssh config
+fn load_hosts(home as *u8, hosts as **cfg.SshHost) as i32 {
+    let is str.String as path = build_config_path(home);
+    let is str.String as content = io.read_file(path);
+    str.string_free(path);
+    if (content.len == 0) { return 0; }
+    let is i32 as count = cfg.parse_ssh_config(content, hosts, MAX_HOSTS);
+    str.string_free(content);
+    return count;
+}
+
+// Largura do painel esquerdo
+let is i32 as LEFT_W with imut = 30;
+
+// Desenha o TUI completo
+fn draw_tui(hosts as **cfg.SshHost, host_count as i32, entries as *usage.UsageEntry, usage_count as i32, selected as i32, home as *u8) as void {
+    term.get_size();
+    let is i32 as rows = term.rows();
+    let is i32 as cols = term.cols();
+    let is i32 as right_col = LEFT_W + 3;
+
+    term.cursor_home();
+
+    // Titulo
+    term.bold();
+    term.fg_cyan();
+    term.write_at(1, 2, "SSHCST");
+    term.reset_style();
+    term.fg_gray();
+    term.write_at(1, 10, "v0.1.0");
+    term.reset_style();
+
+    // Separador
+    term.move_to(2, 1);
+    let is i32 as c with mut = 0;
+    while (c < cols) {
+        linux.write(1, "-", 1);
+        c = c + 1;
+    }
+
+    // Lista de hosts (painel esquerdo)
+    let is i32 as i with mut = 0;
+    let is i32 as list_start = 3;
+    while (i < host_count && (list_start + i) < rows - 1) {
+        let is i32 as row = list_start + i;
+        term.move_to(row, 1);
+        term.clear_line();
+
+        let is *cfg.SshHost as h = hosts[i];
+        let is i64 as ucount = usage.get_usage_count(entries, usage_count, h.alias);
+
+        if (i == selected) {
+            term.reverse();
+            term.bold();
+            linux.write(1, " > ", 3);
+        } else {
+            linux.write(1, "   ", 3);
+        }
+
+        // Alias
+        let is i64 as alen with mut = 0;
+        while (h.alias[alen] != 0) { alen = alen + 1; }
+        linux.write(1, h.alias, alen);
+
+        // Padding
+        let is i64 as pad with mut = 20 - alen;
+        while (pad > 0) {
+            linux.write(1, " ", 1);
+            pad = pad - 1;
+        }
+
+        // Usage count
+        term.reset_style();
+        if (i == selected) { term.fg_yellow(); }
+        else { term.fg_gray(); }
+        let is str.String as ucstr = str.int_to_string(ucount);
+        linux.write(1, "[", 1);
+        linux.write(1, ucstr.ptr, cast(i64, ucstr.len));
+        linux.write(1, "]", 1);
+        str.string_free(ucstr);
+        term.reset_style();
+
+        i = i + 1;
+    }
+
+    // Limpa linhas restantes do painel esquerdo
+    while ((list_start + i) < rows - 1) {
+        term.move_to(list_start + i, 1);
+        term.clear_line();
+        i = i + 1;
+    }
+
+    // Painel direito: preview do host selecionado
+    if (selected >= 0 && selected < host_count) {
+        let is *cfg.SshHost as sel = hosts[selected];
+        let is i64 as ucount = usage.get_usage_count(entries, usage_count, sel.alias);
+        let is i32 as pr with mut = 3;
+
+        // Separador vertical (simples: |)
+        let is i32 as vr with mut = 3;
+        while (vr < rows - 1) {
+            term.move_to(vr, LEFT_W + 1);
+            term.fg_gray();
+            linux.write(1, "|", 1);
+            term.reset_style();
+            vr = vr + 1;
+        }
+
+        // Host info
+        term.bold();
+        term.fg_green();
+        term.write_at(pr, right_col, "Host: ");
+        term.reset_style();
+        term.write_at(pr, right_col + 6, sel.alias);
+        term.clear_line();
+        pr = pr + 1;
+
+        term.fg_green();
+        term.write_at(pr, right_col, "User: ");
+        term.reset_style();
+        term.write_at(pr, right_col + 6, sel.user);
+        term.clear_line();
+        pr = pr + 1;
+
+        term.fg_green();
+        term.write_at(pr, right_col, "Addr: ");
+        term.reset_style();
+        term.write_at(pr, right_col + 6, sel.hostname);
+        linux.write(1, ":", 1);
+        let is str.String as pstr = str.int_to_string(cast(i64, sel.port));
+        linux.write(1, pstr.ptr, cast(i64, pstr.len));
+        str.string_free(pstr);
+        term.clear_line();
+        pr = pr + 1;
+
+        term.fg_green();
+        term.write_at(pr, right_col, "Usos: ");
+        term.reset_style();
+        let is str.String as us = str.int_to_string(ucount);
+        linux.write(1, us.ptr, cast(i64, us.len));
+        str.string_free(us);
+        term.clear_line();
+        pr = pr + 2;
+
+        // Cache preview
+        let is str.String as cdata = cache.load_cache(home, sel.alias);
+        if (cdata.len > 0) {
+            // Mostra linhas do cache
+            let is *u8 as cp = cdata.ptr;
+            let is i32 as clen = cdata.len;
+            let is i32 as cpos with mut = 0;
+            while (cpos < clen && pr < rows - 1) {
+                let is i32 as lstart = cpos;
+                while (cpos < clen && cp[cpos] != 10) { cpos = cpos + 1; }
+                let is i32 as llen with mut = cpos - lstart;
+                if (cpos < clen) { cpos = cpos + 1; }
+
+                term.move_to(pr, right_col);
+                // Limita ao espaço disponível
+                let is i32 as maxw = cols - right_col;
+                if (llen > maxw) { llen = maxw; }
+
+                // Highlight section headers
+                if (llen > 0 && cp[lstart] == 91) { // '['
+                    term.bold();
+                    term.fg_cyan();
+                }
+                linux.write(1, cp + cast(i64, lstart), cast(i64, llen));
+                term.reset_style();
+                term.clear_line();
+                pr = pr + 1;
+            }
+        } else {
+            term.fg_gray();
+            term.write_at(pr, right_col, "Sem cache. Aperte 'r' para coletar.");
+            term.reset_style();
+            term.clear_line();
+            pr = pr + 1;
+        }
+        str.string_free(cdata);
+
+        // Limpa resto do painel direito
+        while (pr < rows - 1) {
+            term.move_to(pr, right_col);
+            term.clear_line();
+            pr = pr + 1;
+        }
+    }
+
+    // Barra inferior
+    term.move_to(rows, 1);
+    term.reverse();
+    term.write_at(rows, 2, " ^/v navegar  enter conectar  r refresh  q sair ");
+    term.reset_style();
+    term.clear_line();
+}
+
+// Bubble sort hosts por usage (desc)
+fn sort_hosts_by_usage(hosts as **cfg.SshHost, host_count as i32, entries as *usage.UsageEntry, usage_count as i32) as void {
+    let is i32 as n with mut = host_count;
+    while (n > 1) {
+        let is i32 as swapped with mut = 0;
+        let is i32 as i with mut = 0;
+        while (i < n - 1) {
+            let is i64 as a = usage.get_usage_count(entries, usage_count, hosts[i].alias);
+            let is i64 as b = usage.get_usage_count(entries, usage_count, hosts[i + 1].alias);
+            if (b > a) {
+                let is *cfg.SshHost as tmp = hosts[i];
+                hosts[i] = hosts[i + 1];
+                hosts[i + 1] = tmp;
+                swapped = 1;
+            }
+            i = i + 1;
+        }
+        if (swapped == 0) { return; }
+        n = n - 1;
+    }
+}
+
+fn run_menu(home as *u8) as void {
+    // Carrega hosts
+    let is *u8 as hosts_buf = mem.galloc(cast(i64, MAX_HOSTS) * 8);
+    let is **cfg.SshHost as hosts = cast(**cfg.SshHost, hosts_buf);
+    let is i32 as host_count = load_hosts(home, hosts);
+
+    if (host_count == 0) {
+        io.printf("Nenhum host encontrado em ~/.ssh/config\n");
+        mem.gfree(hosts_buf);
+        return;
+    }
+
+    // Carrega usage
+    let is str.String as upath = usage.usage_path(home);
+    let is *u8 as entries_buf = mem.galloc(cast(i64, usage.MAX_ENTRIES) * sizeof(usage.UsageEntry));
+    let is *usage.UsageEntry as entries = cast(*usage.UsageEntry, entries_buf);
+    let is i32 as usage_count with mut = usage.load_usage(upath, entries, usage.MAX_ENTRIES);
+
+    usage.ensure_data_dir(home);
+    sort_hosts_by_usage(hosts, host_count, entries, usage_count);
+
+    // TUI
+    let is i32 as sel with mut = 0;
+    term.enter_raw();
+    term.hide_cursor();
+    term.clear_screen();
+
+    // Intro animation
+    term.get_size();
+    let is i32 as mid_row = term.rows() / 2;
+    let is i32 as mid_col = term.cols() / 2 - 8;
+    term.bold();
+    term.fg_cyan();
+    term.slide_in(mid_row, mid_col, "S S H C S T", 30);
+    term.reset_style();
+    term.sleep_ms(300);
+    term.fg_gray();
+    term.write_at(mid_row + 1, mid_col + 2, "v0.1.0");
+    term.reset_style();
+    term.sleep_ms(400);
+    term.clear_screen();
+
+    // Fade-in host list
+    draw_tui(hosts, host_count, entries, usage_count, sel, home);
+    // Quick staggered reveal of left panel
+    let is i32 as fi with mut = 0;
+    while (fi < host_count && fi < 10) {
+        let is i32 as frow = 3 + fi;
+        term.move_to(frow, 1);
+        term.clear_line();
+        // Redraw this specific line with a tiny delay
+        let is *cfg.SshHost as fh = hosts[fi];
+        let is i64 as fuc = usage.get_usage_count(entries, usage_count, fh.alias);
+        if (fi == sel) {
+            term.reverse();
+            term.bold();
+            linux.write(1, " > ", 3);
+        } else {
+            linux.write(1, "   ", 3);
+        }
+        let is i64 as falen with mut = 0;
+        while (fh.alias[falen] != 0) { falen = falen + 1; }
+        linux.write(1, fh.alias, falen);
+        let is i64 as fpad with mut = 20 - falen;
+        while (fpad > 0) { linux.write(1, " ", 1); fpad = fpad - 1; }
+        term.reset_style();
+        if (fi == sel) { term.fg_yellow(); } else { term.fg_gray(); }
+        let is str.String as fucs = str.int_to_string(fuc);
+        linux.write(1, "[", 1);
+        linux.write(1, fucs.ptr, cast(i64, fucs.len));
+        linux.write(1, "]", 1);
+        str.string_free(fucs);
+        term.reset_style();
+        term.sleep_ms(40);
+        fi = fi + 1;
+    }
+
+    let is i32 as running with mut = 1;
+    while (running == 1) {
+        let is i32 as key = term.read_key();
+
+        if (key == term.KEY_Q || key == term.KEY_ESC) {
+            running = 0;
+        } else if (key == term.KEY_UP || key == 107) { // up or 'k'
+            if (sel > 0) { sel = sel - 1; }
+            draw_tui(hosts, host_count, entries, usage_count, sel, home);
+        } else if (key == term.KEY_DOWN || key == 106) { // down or 'j'
+            if (sel < host_count - 1) { sel = sel + 1; }
+            draw_tui(hosts, host_count, entries, usage_count, sel, home);
+        } else if (key == term.KEY_ENTER || key == 13) {
+            // Conecta com animação
+            let is *cfg.SshHost as selected = hosts[sel];
+            usage_count = usage.increment_usage(entries, usage_count, selected.alias, usage.MAX_ENTRIES);
+            usage.save_usage(upath, entries, usage_count);
+
+            // Flash the selected host
+            term.flash(3 + sel, 4, selected.alias);
+            term.sleep_ms(100);
+
+            // Connection animation
+            term.get_size();
+            term.clear_screen();
+            let is i32 as cr = term.rows() / 2;
+            let is i32 as cc = term.cols() / 2 - 12;
+            term.bold();
+            term.fg_green();
+            term.write_at(cr, cc, "Conectando a ");
+            term.fg_white();
+            linux.write(1, selected.alias, str.strlen(selected.alias));
+            term.reset_style();
+            // Dot animation
+            let is i32 as di with mut = 0;
+            while (di < 3) {
+                term.sleep_ms(200);
+                linux.write(1, ".", 1);
+                di = di + 1;
+            }
+            term.sleep_ms(200);
+
+            // Restaura terminal e exec
+            term.show_cursor();
+            term.leave_raw();
+            term.clear_screen();
+            term.cursor_home();
+            conn.exec_ssh(selected.alias);
+        } else if (key == term.KEY_R) {
+            // Refresh cache do host selecionado
+            let is *cfg.SshHost as rhost = hosts[sel];
+            // Spinner animation durante probe
+            term.move_to(term.rows(), 1);
+            term.clear_line();
+            term.fg_yellow();
+            term.bold();
+            term.write_at(term.rows(), 2, " Coletando info");
+            term.reset_style();
+            // Show dots while probe runs (probe is blocking, so just show message)
+            term.fg_yellow();
+            linux.write(1, "...", 3);
+            term.reset_style();
+            let is str.String as result = probe.probe_host(rhost.alias);
+            if (result.len > 0) {
+                cache.save_cache(home, rhost.alias, result);
+                // Brief success flash
+                term.move_to(term.rows(), 1);
+                term.clear_line();
+                term.fg_green();
+                term.bold();
+                term.write_at(term.rows(), 2, " Cache atualizado!");
+                term.reset_style();
+                term.sleep_ms(500);
+            } else {
+                term.move_to(term.rows(), 1);
+                term.clear_line();
+                term.fg_red();
+                term.bold();
+                term.write_at(term.rows(), 2, " Probe falhou");
+                term.reset_style();
+                term.sleep_ms(800);
+            }
+            str.string_free(result);
+            draw_tui(hosts, host_count, entries, usage_count, sel, home);
+        }
+    }
+
+    term.show_cursor();
+    term.leave_raw();
+    term.clear_screen();
+    term.cursor_home();
+
+    str.string_free(upath);
+    mem.gfree(entries_buf);
+    mem.gfree(hosts_buf);
+}
+
+fn cmd_dump_hosts(home as *u8) as void {
+    let is *u8 as hosts_buf = mem.galloc(cast(i64, MAX_HOSTS) * 8);
+    let is **cfg.SshHost as hosts = cast(**cfg.SshHost, hosts_buf);
+    let is i32 as count = load_hosts(home, hosts);
+
+    let is i32 as i with mut = 0;
+    while (i < count) {
+        let is *cfg.SshHost as h = hosts[i];
+        io.printf("%s\t%s@%s:%d\n", h.alias, h.user, h.hostname, cast(i64, h.port));
+        i = i + 1;
+    }
+    mem.gfree(hosts_buf);
+}
+
+fn cmd_dump_usage(home as *u8) as void {
+    let is str.String as path = usage.usage_path(home);
+    let is *u8 as entries_buf = mem.galloc(cast(i64, usage.MAX_ENTRIES) * sizeof(usage.UsageEntry));
+    let is *usage.UsageEntry as entries = cast(*usage.UsageEntry, entries_buf);
+    let is i32 as count = usage.load_usage(path, entries, usage.MAX_ENTRIES);
+    str.string_free(path);
+
+    if (count == 0) {
+        io.printf("Nenhum uso registrado.\n");
+        mem.gfree(entries_buf);
+        return;
+    }
+
+    io.printf("HOST\t\t\tUSOS\tULTIMO USO\n");
+    let is i32 as i with mut = 0;
+    while (i < count) {
+        io.printf("%s\t\t\t%d\t%d\n", entries[i].alias, entries[i].count, entries[i].last_used);
+        i = i + 1;
+    }
+    mem.gfree(entries_buf);
+}
+
+fn main(argc as i64, argv as *u8) as i32 {
+    mem.gheapinit(262144);
+    env.init(argc, argv);
+
+    let is *u8 as home = env.getenv("HOME");
+    if (cast(i64, home) == 0) {
+        io.printf("Erro: HOME nao definido\n");
+        return 1;
+    }
+
+    // Sem argumentos -> menu interativo
+    if (env.argc() < 2) {
+        run_menu(home);
+        return 0;
+    }
+
+    let is *u8 as cmd = env.argv(1);
+
+    if (streq(cmd, "--dump-hosts") == 1) {
+        cmd_dump_hosts(home);
+        return 0;
+    }
+
+    if (streq(cmd, "--dump-usage") == 1) {
+        cmd_dump_usage(home);
+        return 0;
+    }
+
+    if (streq(cmd, "refresh") == 1) {
+        if (env.argc() < 3) {
+            io.printf("Uso: sshcst refresh <host>\n");
+            return 1;
+        }
+        usage.ensure_data_dir(home);
+        let is *u8 as host = env.argv(2);
+        io.printf("Coletando info de %s...\n", host);
+        let is str.String as result = probe.probe_host(host);
+        if (result.len > 0) {
+            cache.save_cache(home, host, result);
+            io.printf("Cache atualizado.\n\n");
+            io.print(result);
+            io.printf("\n");
+        } else {
+            io.printf("Erro: probe falhou ou host inacessivel.\n");
+        }
+        str.string_free(result);
+        return 0;
+    }
+
+    if (streq(cmd, "show-cache") == 1) {
+        if (env.argc() < 3) {
+            io.printf("Uso: sshcst show-cache <host>\n");
+            return 1;
+        }
+        let is *u8 as host = env.argv(2);
+        let is str.String as content = cache.load_cache(home, host);
+        if (content.len > 0) {
+            io.print(content);
+            io.printf("\n");
+        } else {
+            io.printf("Sem cache para %s. Use: sshcst refresh %s\n", host, host);
+        }
+        str.string_free(content);
+        return 0;
+    }
+
+    if (streq(cmd, "connect") == 1) {
+        if (env.argc() < 3) {
+            io.printf("Uso: sshcst connect <host>\n");
+            return 1;
+        }
+        usage.ensure_data_dir(home);
+        let is str.String as upath = usage.usage_path(home);
+        let is *u8 as entries_buf = mem.galloc(cast(i64, usage.MAX_ENTRIES) * sizeof(usage.UsageEntry));
+        let is *usage.UsageEntry as entries = cast(*usage.UsageEntry, entries_buf);
+        let is i32 as count with mut = usage.load_usage(upath, entries, usage.MAX_ENTRIES);
+        let is *u8 as host = env.argv(2);
+        count = usage.increment_usage(entries, count, host, usage.MAX_ENTRIES);
+        usage.save_usage(upath, entries, count);
+        str.string_free(upath);
+        mem.gfree(entries_buf);
+        return conn.connect_ssh(host);
+    }
+
+    io.printf("Comando desconhecido: %s\n", cmd);
+    return 1;
+}
