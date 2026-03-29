@@ -39,15 +39,15 @@ sshcst --dump-usage       # Show usage stats
 ```
 SSHCST v0.1.0
 ----------------------------------------------
- > vps-lfrn          [14] | Host: vps-lfrn
-   vps-torccia       [3]  | User: root
-   debian            [0]  | Addr: 31.97.165.243:22
+ > prod-web          [14] | Host: prod-web
+   staging           [3]  | User: deploy
+   db-master         [0]  | Addr: 10.0.1.50:22
                           | Usos: 14
                           |
                           | [LS]
-                          | amer
-                          | bakgpt
-                          | Simplix
+                          | app
+                          | logs
+                          | backups
                           |
                           | [SERVICES]
                           | nginx.service
