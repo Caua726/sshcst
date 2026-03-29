@@ -1,0 +1,7 @@
+name "sshcst"
+version "0.1.0"
+
+target "sshcst" {
+    src "main.cst"
+    out "sshcst"
+}

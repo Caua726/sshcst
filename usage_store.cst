@@ -1,0 +1,201 @@
+// sshcst/usage_store.cst — Rastreamento de uso por host (TSV)
+use "std/io.cst" as io;
+use "std/mem.cst" as mem;
+use "std/string.cst" as str;
+use "std/linux.cst" as linux;
+use "std/time.cst" as time;
+
+struct UsageEntry {
+    alias as *u8;
+    count as i64;
+    last_used as i64; // unix timestamp
+}
+
+let is i32 as MAX_ENTRIES with imut = 128;
+
+// Garante que os diretorios de dados existem
+fn ensure_data_dir(home as *u8) as void {
+    // ~/.local
+    let is str.String as d1 = str.concat(str.String(home), str.String("/.local"));
+    linux.mkdir(d1.ptr, 493); // 0755
+    str.string_free(d1);
+    // ~/.local/share
+    let is str.String as d2 = str.concat(str.String(home), str.String("/.local/share"));
+    linux.mkdir(d2.ptr, 493);
+    str.string_free(d2);
+    // ~/.local/share/sshcst
+    let is str.String as d3 = str.concat(str.String(home), str.String("/.local/share/sshcst"));
+    linux.mkdir(d3.ptr, 493);
+    str.string_free(d3);
+    // ~/.local/share/sshcst/cache
+    let is str.String as d4 = str.concat(str.String(home), str.String("/.local/share/sshcst/cache"));
+    linux.mkdir(d4.ptr, 493);
+    str.string_free(d4);
+}
+
+fn usage_path(home as *u8) as str.String {
+    let is str.String as h = str.String(home);
+    let is str.String as s = str.String("/.local/share/sshcst/usage.tsv");
+    let is str.String as p = str.concat(h, s);
+    str.string_free(h);
+    str.string_free(s);
+    return p;
+}
+
+// Compara duas C-strings
+fn _streq(a as *u8, b as *u8) as i32 {
+    let is i64 as i with mut = 0;
+    while (a[i] != 0) {
+        if (a[i] != b[i]) { return 0; }
+        i = i + 1;
+    }
+    if (b[i] != 0) { return 0; }
+    return 1;
+}
+
+// Parseia uma linha TSV: alias\tcount\ttimestamp
+fn parse_line(line as *u8, len as i32, entry as *UsageEntry) as i32 {
+    // Encontra primeiro tab
+    let is i32 as t1 with mut = 0;
+    while (t1 < len && line[t1] != 9) { t1 = t1 + 1; } // tab=9
+    if (t1 >= len) { return 0; }
+
+    // Encontra segundo tab
+    let is i32 as t2 with mut = t1 + 1;
+    while (t2 < len && line[t2] != 9) { t2 = t2 + 1; }
+    if (t2 >= len) { return 0; }
+
+    // Alias
+    let is *u8 as alias = mem.galloc(cast(i64, t1) + 1);
+    mem.memcpy(alias, line, cast(i64, t1));
+    alias[t1] = 0;
+    entry.alias = alias;
+
+    // Count
+    let is i32 as clen = t2 - t1 - 1;
+    let is *u8 as cbuf = line + cast(i64, t1 + 1);
+    let is str.String as cs;
+    cs.ptr = cbuf;
+    cs.len = clen;
+    cs.cap = clen;
+    entry.count = str.parse_int(cs);
+
+    // Timestamp
+    let is i32 as tlen = len - t2 - 1;
+    let is *u8 as tbuf = line + cast(i64, t2 + 1);
+    let is str.String as ts;
+    ts.ptr = tbuf;
+    ts.len = tlen;
+    ts.cap = tlen;
+    entry.last_used = str.parse_int(ts);
+
+    return 1;
+}
+
+// Carrega usage.tsv. entries deve apontar pra array de UsageEntry pre-alocado.
+// Retorna numero de entries lidas.
+fn load_usage(path as str.String, entries as *UsageEntry, max as i32) as i32 {
+    let is str.String as content = io.read_file(path);
+    if (content.len == 0) { return 0; }
+
+    let is i32 as count with mut = 0;
+    let is *u8 as p = content.ptr;
+    let is i32 as total = content.len;
+    let is i32 as pos with mut = 0;
+
+    while (pos < total && count < max) {
+        let is i32 as line_start = pos;
+        while (pos < total && p[pos] != 10) { pos = pos + 1; }
+        let is i32 as line_len = pos - line_start;
+        if (pos < total) { pos = pos + 1; }
+
+        if (line_len == 0) { continue; }
+
+        let is *UsageEntry as e = &entries[count];
+        if (parse_line(p + cast(i64, line_start), line_len, e) == 1) {
+            count = count + 1;
+        }
+    }
+
+    str.string_free(content);
+    return count;
+}
+
+// Salva todas as entries em TSV
+fn save_usage(path as str.String, entries as *UsageEntry, count as i32) as void {
+    // Construir conteudo
+    let is str.String as buf with mut = str.String("");
+    let is i32 as i with mut = 0;
+    while (i < count) {
+        let is *UsageEntry as e = &entries[i];
+        let is str.String as alias = str.String(e.alias);
+        let is str.String as tab = str.String("\t");
+        let is str.String as cnt = str.int_to_string(e.count);
+        let is str.String as ts = str.int_to_string(e.last_used);
+        let is str.String as nl = str.String("\n");
+
+        // alias\tcount\ttimestamp\n
+        let is str.String as t1 = str.concat(alias, tab);
+        let is str.String as t2 = str.concat(t1, cnt);
+        let is str.String as t3 = str.concat(t2, tab);
+        let is str.String as t4 = str.concat(t3, ts);
+        let is str.String as line = str.concat(t4, nl);
+        let is str.String as new_buf = str.concat(buf, line);
+
+        str.string_free(alias);
+        str.string_free(tab);
+        str.string_free(cnt);
+        str.string_free(ts);
+        str.string_free(nl);
+        str.string_free(t1);
+        str.string_free(t2);
+        str.string_free(t3);
+        str.string_free(t4);
+        str.string_free(line);
+        str.string_free(buf);
+        buf = new_buf;
+
+        i = i + 1;
+    }
+
+    io.write_file(path, buf);
+    str.string_free(buf);
+}
+
+// Incrementa ou cria entry pra alias. Retorna novo count.
+fn increment_usage(entries as *UsageEntry, count as i32, alias as *u8, max as i32) as i32 {
+    let is i64 as now = time.unix_time();
+
+    // Procura existente
+    let is i32 as i with mut = 0;
+    while (i < count) {
+        if (_streq(entries[i].alias, alias) == 1) {
+            entries[i].count = entries[i].count + 1;
+            entries[i].last_used = now;
+            return count;
+        }
+        i = i + 1;
+    }
+
+    // Novo entry
+    if (count >= max) { return count; }
+    let is *u8 as dup = mem.galloc(str.strlen(alias) + 1);
+    mem.memcpy(dup, alias, str.strlen(alias));
+    dup[str.strlen(alias)] = 0;
+    entries[count].alias = dup;
+    entries[count].count = 1;
+    entries[count].last_used = now;
+    return count + 1;
+}
+
+// Busca count de uso de um alias
+fn get_usage_count(entries as *UsageEntry, count as i32, alias as *u8) as i64 {
+    let is i32 as i with mut = 0;
+    while (i < count) {
+        if (_streq(entries[i].alias, alias) == 1) {
+            return entries[i].count;
+        }
+        i = i + 1;
+    }
+    return 0;
+}

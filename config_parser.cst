@@ -1,0 +1,117 @@
+// sshcst/config_parser.cst — Parser do ~/.ssh/config
+use "std/io.cst" as io;
+use "std/mem.cst" as mem;
+use "std/string.cst" as str;
+use "std/linux.cst" as linux;
+
+struct SshHost {
+    alias as *u8;
+    hostname as *u8;
+    user as *u8;
+    port as i32;
+}
+
+// Aloca SshHost no heap com defaults
+fn new_host(alias as *u8) as *SshHost {
+    let is *SshHost as h = cast(*SshHost, mem.galloc(sizeof(SshHost)));
+    h.alias = alias;
+    h.hostname = alias; // default: hostname = alias
+    h.user = "root";    // default
+    h.port = 22;        // default
+    return h;
+}
+
+// Compara C-string com prefixo, retorna 1 se match
+fn line_starts(line as *u8, len as i32, prefix as *u8, plen as i32) as i32 {
+    if (len < plen) { return 0; }
+    if (mem.memcmp(line, prefix, cast(i64, plen)) == 0) { return 1; }
+    return 0;
+}
+
+// Extrai valor apos prefixo (copia pro heap, trimmed)
+fn extract_value(line as *u8, len as i32, prefix_len as i32) as *u8 {
+    // Pula espaços depois do prefixo
+    let is i32 as start with mut = prefix_len;
+    while (start < len && (line[start] == 32 || line[start] == 9)) {
+        start = start + 1;
+    }
+    // Trim final
+    let is i32 as end with mut = len;
+    while (end > start && (line[end - 1] == 32 || line[end - 1] == 9 || line[end - 1] == 13 || line[end - 1] == 10)) {
+        end = end - 1;
+    }
+    let is i32 as vlen = end - start;
+    if (vlen <= 0) { return cast(*u8, 0); }
+    let is *u8 as val = mem.galloc(cast(i64, vlen) + 1);
+    mem.memcpy(val, line + cast(i64, start), cast(i64, vlen));
+    val[vlen] = 0;
+    return val;
+}
+
+// Parseia o conteudo do ssh config.
+// hosts: ponteiro pra array de *SshHost (pre-alocado, max_hosts entries)
+// Retorna numero de hosts encontrados.
+fn parse_ssh_config(content as str.String, hosts as **SshHost, max_hosts as i32) as i32 {
+    let is i32 as count with mut = 0;
+    let is *SshHost as current with mut = cast(*SshHost, 0);
+    let is *u8 as p = content.ptr;
+    let is i32 as total = content.len;
+    let is i32 as pos with mut = 0;
+
+    while (pos < total) {
+        // Encontra fim da linha
+        let is i32 as line_start = pos;
+        while (pos < total && p[pos] != 10) { // \n
+            pos = pos + 1;
+        }
+        let is i32 as line_end = pos;
+        if (pos < total) { pos = pos + 1; } // skip \n
+
+        // Trim inicio da linha
+        let is i32 as ls with mut = line_start;
+        while (ls < line_end && (p[ls] == 32 || p[ls] == 9)) {
+            ls = ls + 1;
+        }
+        let is i32 as line_len = line_end - ls;
+        let is *u8 as line = p + cast(i64, ls);
+
+        // Ignora linhas vazias e comentarios
+        if (line_len == 0) { continue; }
+        if (line[0] == 35) { continue; } // '#'
+
+        // Host <alias>
+        if (line_starts(line, line_len, "Host ", 5) == 1) {
+            let is *u8 as alias = extract_value(line, line_len, 5);
+            if (cast(i64, alias) == 0) { continue; }
+            // Ignora Host *
+            if (alias[0] == 42) { continue; } // '*'
+
+            if (count >= max_hosts) { break; }
+            current = new_host(alias);
+            let is **SshHost as arr = hosts;
+            arr[count] = current;
+            count = count + 1;
+            continue;
+        }
+
+        // Dentro de um bloco Host
+        if (cast(i64, current) == 0) { continue; }
+
+        if (line_starts(line, line_len, "HostName ", 9) == 1 || line_starts(line, line_len, "HostName\t", 9) == 1) {
+            let is *u8 as val = extract_value(line, line_len, 8);
+            if (cast(i64, val) != 0) { current.hostname = val; }
+        } else if (line_starts(line, line_len, "User ", 5) == 1 || line_starts(line, line_len, "User\t", 5) == 1) {
+            let is *u8 as val = extract_value(line, line_len, 4);
+            if (cast(i64, val) != 0) { current.user = val; }
+        } else if (line_starts(line, line_len, "Port ", 5) == 1 || line_starts(line, line_len, "Port\t", 5) == 1) {
+            let is *u8 as val = extract_value(line, line_len, 4);
+            if (cast(i64, val) != 0) {
+                let is str.String as ps = str.String(val);
+                current.port = cast(i32, str.parse_int(ps));
+                str.string_free(ps);
+            }
+        }
+    }
+
+    return count;
+}

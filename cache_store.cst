@@ -1,0 +1,44 @@
+// sshcst/cache_store.cst — Cache de info remota por host
+use "std/io.cst" as io;
+use "std/mem.cst" as mem;
+use "std/string.cst" as str;
+
+// Constroi path do cache: ~/.local/share/sshcst/cache/<alias>.txt
+fn cache_path(home as *u8, alias as *u8) as str.String {
+    let is str.String as h = str.String(home);
+    let is str.String as mid = str.String("/.local/share/sshcst/cache/");
+    let is str.String as a = str.String(alias);
+    let is str.String as ext = str.String(".txt");
+
+    let is str.String as t1 = str.concat(h, mid);
+    let is str.String as t2 = str.concat(t1, a);
+    let is str.String as result = str.concat(t2, ext);
+
+    str.string_free(h);
+    str.string_free(mid);
+    str.string_free(a);
+    str.string_free(ext);
+    str.string_free(t1);
+    str.string_free(t2);
+    return result;
+}
+
+fn save_cache(home as *u8, alias as *u8, content as str.String) as void {
+    let is str.String as path = cache_path(home, alias);
+    io.write_file(path, content);
+    str.string_free(path);
+}
+
+fn load_cache(home as *u8, alias as *u8) as str.String {
+    let is str.String as path = cache_path(home, alias);
+    let is str.String as content = io.read_file(path);
+    str.string_free(path);
+    return content;
+}
+
+fn has_cache(home as *u8, alias as *u8) as i32 {
+    let is str.String as path = cache_path(home, alias);
+    let is i32 as exists = io.file_exists(path);
+    str.string_free(path);
+    return exists;
+}
